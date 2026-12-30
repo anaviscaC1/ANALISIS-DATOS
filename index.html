@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Radar Social: panel desde Excel</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root{color-scheme:light;--bg:#f3f5fa;--card:#fff;--tx:#17233d;--mu:#6b7891;--ln:#dde2ee;--nav:#14213f;--ac:#1798b8}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f1628;--card:#18223a;--tx:#e8edf7;--mu:#97a4bd;--ln:#2b3855;--nav:#0b1222;--ac:#27b9d8}}
+*{box-sizing:border-box}body{margin:0;font:14px system-ui,sans-serif;background:var(--bg);color:var(--tx);display:flex;min-height:100vh}
+nav{width:220px;background:var(--nav);color:#fff;padding:24px 16px;position:sticky;top:0;height:100vh}
+nav a{display:block;color:#c5d0e8;text-decoration:none;padding:11px;border-radius:8px}nav a:hover{background:#243559}
+main{flex:1;padding:24px;min-width:0}h1{margin:0}h3{margin:0 0 10px;font-size:15px}p{color:var(--mu)}
+.card{background:var(--card);border:1px solid var(--ln);border-radius:12px;padding:16px;min-width:0}
+#drop{border:2px dashed var(--ln);display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:16px 0}
+#drop.over{border-color:var(--ac)}
+button,select,input{font:inherit;color:var(--tx);background:var(--card);border:1px solid var(--ln);border-radius:8px;padding:9px 12px;max-width:100%}
+button{cursor:pointer}.pri{background:var(--ac);border-color:var(--ac);color:#fff}
+.grid{display:grid;gap:14px;margin-bottom:14px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.charts{grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr))}
+label{display:flex;flex-direction:column;gap:4px;color:var(--mu);font-size:12px}
+.k b{display:block;font-size:28px;margin-top:8px}.box{position:relative;height:320px}
+.tw{overflow:auto;max-height:420px}table{border-collapse:collapse;width:100%;white-space:nowrap}
+th,td{padding:8px 10px;border-bottom:1px solid var(--ln);text-align:left}th{position:sticky;top:0;background:var(--card);cursor:pointer}
+[hidden]{display:none!important}@media(max-width:760px){nav{display:none}main{padding:12px}}
+</style></head><body>
+<nav><h3>Radar Social</h3><a href="#resumen">Resumen</a><a href="#graficos">Gráficos</a><a href="#datos">Datos</a></nav>
+<main id="resumen">
+<h1>Panel interactivo de tu Excel</h1>
+<p>Tus datos se procesan en este navegador y no se envían a ningún servidor.</p>
+<div id="drop" class="card"><span id="info">Arrastra aquí un archivo Excel o CSV</span>
+<span><select id="sheet" hidden></select> <button class="pri" id="pick">Cargar Excel</button> <button id="full">Pantalla completa</button></span>
+<input type="file" id="file" accept=".xlsx,.xls,.csv" hidden></div>
+<div id="app" hidden>
+<div class="grid" id="filters"></div>
+<div class="grid" id="kpis"></div>
+<div class="grid charts" id="graficos"></div>
+<div class="card" id="datos"><h3>Datos filtrados <button id="exp">Exportar CSV</button></h3><div class="tw"><table id="tbl"></table></div></div>
+</div></main>
+<script>
+const $=id=>document.getElementById(id),COL=['#22c3d6','#7b68f5','#ff9b57','#ee6390','#35bd91','#4c8df6','#e8bd45','#9b78d1'];
+let wb,rows=[],cols=[],nums=[],cats=[],dates=[],view=[],sel={},q='',ind,grp,agg,sortC,sortD=1,charts=[],fname='';
+const esc=v=>String(v).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt=n=>n==null||isNaN(n)?'—':n.toLocaleString('es-GT',{maximumFractionDigits:2});
+const show=v=>v instanceof Date?v.toISOString().slice(0,10):typeof v=='number'?fmt(v):v;
+function toNum(v){if(typeof v=='number')return v;if(typeof v!='string')return null;const s=v.trim().replace(/^Q\s*/,'').replace(/%$/,'').replace(/,(?=\d{3}(\D|$))/g,'');return s!==''&&isFinite(s)?+s:null}
+const isAvg=c=>/%|porc|pct|tasa|[ií]ndice|promedio|media|incidencia|brecha|edad|precio/i.test(c);
+
+function load(f){if(!f)return;fname=f.name;const r=new FileReader();
+r.onload=e=>{try{const d=new Uint8Array(e.target.result);
+wb=/\.csv$/i.test(f.name)?XLSX.read(new TextDecoder().decode(d),{type:'string',raw:true}):XLSX.read(d,{type:'array',cellDates:true});
+$('sheet').innerHTML=wb.SheetNames.map(n=>`<option>${esc(n)}</option>`).join('');$('sheet').hidden=wb.SheetNames.length<2;parse(wb.SheetNames[0])}
+catch(err){$('info').textContent='No se pudo leer el archivo. Verifica que sea Excel o CSV sin contraseña.'}};
+r.readAsArrayBuffer(f)}
+
+function parse(name){
+const a=XLSX.utils.sheet_to_json(wb.Sheets[name],{header:1,defval:'',blankrows:false});
+const count=r=>r.filter(x=>x!=='').length,max=Math.max(0,...a.slice(0,15).map(count)),h=a.findIndex(r=>count(r)>=max*.7);
+if(a.length<h+2||!max){$('app').hidden=true;$('info').textContent='La hoja "'+name+'" no tiene datos. Elige otra hoja o archivo.';return}
+const seen={};cols=Array.from(a[h],(c,i)=>{let n=String(c??'').trim()||'Columna '+(i+1);seen[n]=(seen[n]||0)+1;return seen[n]>1?n+' '+seen[n]:n});
+rows=a.slice(h+1).map(r=>Object.fromEntries(cols.map((c,i)=>[c,r[i]??''])));
+nums=[];cats=[];dates=[];
+cols.forEach(c=>{const v=rows.map(r=>r[c]).filter(x=>x!=='');if(!v.length)return;
+const u=new Set(v.map(String)).size,isId=/^(id|c[oó]d|no\.?$|n[uú]mero|a[ñn]o)|_id$|c[oó]digo|tel[eé]fono|nit|dpi/i.test(c);
+if(v.filter(x=>x instanceof Date).length>v.length*.8)dates.push(c);
+else if(!isId&&v.filter(x=>toNum(x)!==null).length>v.length*.85){nums.push(c);rows.forEach(r=>r[c]=toNum(r[c]))}
+else if(u>1)cats.push({c,u})});
+cats.sort((x,y)=>x.u-y.u);sel={};q='';sortC=null;
+ind=nums[0]||'';grp=(cats.find(x=>x.u>=3&&x.u<=60)||cats[0]||{}).c||'';agg=isAvg(ind)?'avg':ind?'sum':'count';
+$('info').textContent=`${fname}: ${rows.length} filas y ${cols.length} columnas`;$('app').hidden=false;controls();update()}
+
+function controls(){
+const opt=(l,v)=>l.map(([k,t])=>`<option value="${esc(k)}"${k===v?' selected':''}>${esc(t)}</option>`).join('');
+const S=(lab,id,list,v)=>`<label>${esc(lab)}<select data-id="${esc(id)}">${opt(list,v)}</select></label>`;
+let h=S('Indicador','ind',nums.length?nums.map(n=>[n,n]):[['','Sin columnas numéricas']],ind)+
+S('Cálculo','agg',[['sum','Suma'],['avg','Promedio'],['count','Conteo de filas'],['max','Máximo'],['min','Mínimo']],agg)+
+S('Agrupar por','grp',cats.map(x=>[x.c,x.c]),grp);
+cats.filter(x=>x.u<=400).slice(0,6).forEach(({c})=>{const l=[...new Set(rows.map(r=>String(r[c])))].filter(x=>x).sort((a,b)=>a.localeCompare(b,'es'));
+h+=S(c,'f:'+c,[['','Todos'],...l.map(x=>[x,x])],sel[c]||'')});
+$('filters').innerHTML=h+`<label>Buscar<input id="q" value="${esc(q)}" placeholder="Escribe para filtrar"></label><label>&nbsp;<button id="clr">Limpiar filtros</button></label>`}
+
+function calc(list,c=ind){if(agg=='count')return list.length;const v=list.map(r=>r[c]).filter(x=>x!=null&&x!=='');if(!v.length)return null;
+if(agg=='max')return v.reduce((a,b)=>Math.max(a,b));if(agg=='min')return v.reduce((a,b)=>Math.min(a,b));
+const s=v.reduce((a,b)=>a+b,0);return agg=='avg'?s/v.length:s}
+
+function chart(title,type,labels,data,extra={}){
+const d=document.createElement('div');d.className='card';d.innerHTML=`<h3>${esc(title)}</h3><div class="box"><canvas></canvas></div>`;$('graficos').append(d);
+const pie=type=='doughnut';
+charts.push(new Chart(d.querySelector('canvas'),{type,data:{labels,datasets:[{data,label:title,backgroundColor:type=='line'?COL[0]:COL,borderColor:type=='line'?COL[0]:undefined,borderWidth:type=='line'?2:0}]},
+options:{maintainAspectRatio:false,plugins:{legend:{display:pie,position:'bottom'}},...extra}}))}
+
+function update(){
+view=rows.filter(r=>Object.entries(sel).every(([c,v])=>!v||String(r[c])===v)&&(!q||cols.some(c=>String(show(r[c])).toLowerCase().includes(q))));
+const name=agg=='count'?'Filas':ind;
+const k=[['Registros',view.length],[`${name} (${{sum:'suma',avg:'promedio',count:'conteo',max:'máximo',min:'mínimo'}[agg]})`,calc(view)]];
+nums.filter(n=>n!==ind).slice(0,2).forEach(n=>{const v=view.map(r=>r[n]).filter(x=>x!=null),s=v.reduce((a,b)=>a+b,0);k.push([n+(isAvg(n)?' (promedio)':' (suma)'),v.length?(isAvg(n)?s/v.length:s):null])});
+$('kpis').innerHTML=k.map(([l,v])=>`<div class="card k">${esc(l)}<b>${fmt(v)}</b></div>`).join('');
+charts.forEach(c=>c.destroy());charts=[];$('graficos').innerHTML='';
+Chart.defaults.color=getComputedStyle(document.body).getPropertyValue('--mu');
+const group=c=>{const m=new Map;view.forEach(r=>{const key=String(show(r[c]))||'(vacío)';m.has(key)||m.set(key,[]);m.get(key).push(r)});return[...m].map(([a,l])=>[a,calc(l),l.length])};
+if(grp){const g=group(grp).sort((a,b)=>b[1]-a[1]),t=g.slice(0,15);
+chart(`${name} por ${grp}${g.length>15?' (15 mayores)':''}`,'bar',t.map(x=>x[0]),t.map(x=>x[1]),{indexAxis:'y',onClick:(e,el)=>{if(el[0]&&cats.some(x=>x.c==grp)){sel[grp]=t[el[0].index][0];controls();update()}}});
+const n=g.slice().sort((a,b)=>b[2]-a[2]),p=n.slice(0,7).map(x=>[x[0],x[2]]);if(n.length>7)p.push(['Otros',n.slice(7).reduce((s,x)=>s+x[2],0)]);
+chart('Distribución de registros por '+grp,'doughnut',p.map(x=>x[0]),p.map(x=>x[1]))}
+const v=view.map(r=>r[ind]).filter(x=>x!=null);
+if(v.length>1){const lo=v.reduce((a,b)=>Math.min(a,b)),w=(v.reduce((a,b)=>Math.max(a,b))-lo)/8||1,b=Array(8).fill(0);v.forEach(x=>b[Math.min(7,Math.floor((x-lo)/w))]++);
+chart('Rangos de '+ind,'bar',b.map((_,i)=>fmt(lo+i*w)+' a '+fmt(lo+(i+1)*w)),b)}
+if(dates[0]){const g=group(dates[0]).filter(x=>x[0]!='(vacío)').sort((a,b)=>a[0].localeCompare(b[0]));chart(`${name} por ${dates[0]}`,'line',g.map(x=>x[0]),g.map(x=>x[1]))}
+const other=nums.find(n=>n!==ind);
+if(ind&&other)chart(`${ind} frente a ${other}`,'scatter',[],view.filter(r=>r[ind]!=null&&r[other]!=null).slice(0,2000).map(r=>({x:r[other],y:r[ind]})),{scales:{x:{title:{display:true,text:other}},y:{title:{display:true,text:ind}}}});
+table()}
+
+function table(){
+if(sortC)view.sort((a,b)=>sortD*(nums.includes(sortC)?(a[sortC]??-Infinity)-(b[sortC]??-Infinity):String(show(a[sortC])).localeCompare(String(show(b[sortC])),'es')));
+$('tbl').innerHTML='<tr>'+cols.map((c,i)=>`<th data-i="${i}">${esc(c)} ↕</th>`).join('')+'</tr>'+view.slice(0,300).map(r=>'<tr>'+cols.map(c=>`<td>${esc(show(r[c]??''))}</td>`).join('')+'</tr>').join('')+(view.length>300?`<tr><td colspan="${cols.length}">Se muestran 300 de ${view.length} filas. Exporta para verlas todas.</td></tr>`:'')}
+
+$('pick').onclick=()=>$('file').click();
+$('file').onchange=e=>{load(e.target.files[0]);e.target.value=''};
+$('sheet').onchange=e=>parse(e.target.value);
+$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+['dragover','dragleave','drop'].forEach(t=>document.addEventListener(t,e=>{e.preventDefault();$('drop').classList.toggle('over',t=='dragover');if(t=='drop')load(e.dataTransfer.files[0])}));
+$('filters').onchange=e=>{const id=e.target.dataset.id,v=e.target.value;if(!id)return;
+if(id=='ind'){ind=v;agg=isAvg(v)?'avg':'sum';controls()}else if(id=='agg')agg=v;else if(id=='grp')grp=v;else sel[id.slice(2)]=v;
+if(!ind)agg='count';update()};
+$('filters').oninput=e=>{if(e.target.id=='q'){q=e.target.value.toLowerCase();update()}};
+$('filters').onclick=e=>{if(e.target.id=='clr'){sel={};q='';controls();update()}};
+$('tbl').onclick=e=>{const i=e.target.dataset.i;if(i===undefined)return;sortD=sortC===cols[i]?-sortD:1;sortC=cols[i];table()};
+$('exp').onclick=()=>{const ws=XLSX.utils.json_to_sheet(view,{header:cols}),a=document.createElement('a');
+a.href=URL.createObjectURL(new Blob(['\ufeff'+XLSX.utils.sheet_to_csv(ws)],{type:'text/csv'}));a.download='datos_filtrados.csv';a.click()};
+</script></body></html>
